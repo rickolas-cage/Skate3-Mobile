@@ -8,10 +8,14 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.Gravity;
+import android.view.WindowInsets;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -26,10 +30,28 @@ public final class ModSubmissionActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.rgb(10, 10, 12));
         scroll.setFillViewport(true);
+        FrameLayout center = new FrameLayout(this);
+        scroll.addView(center, new ScrollView.LayoutParams(-1, -2));
+
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(24), dp(24), dp(24), dp(24));
-        scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
+        int basePad = dp(24);
+        page.setPadding(basePad, basePad, basePad, basePad);
+        int maxWidth = dp(640);
+        FrameLayout.LayoutParams pageParams = new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER_HORIZONTAL);
+        center.addView(page, pageParams);
+
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets safe = insets.getInsets(
+                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            int available = getResources().getDisplayMetrics().widthPixels - safe.left - safe.right;
+            pageParams.width = available > maxWidth ? maxWidth : FrameLayout.LayoutParams.MATCH_PARENT;
+            page.setLayoutParams(pageParams);
+            return insets;
+        });
 
         addText(page, "COMMUNITY MODS", 13, Color.rgb(255, 112, 28), true);
         addText(page, "SUBMIT A MOD", 28, Color.WHITE, true);
@@ -45,6 +67,7 @@ public final class ModSubmissionActivity extends Activity {
             ModSubmissionLinks.guide(LauncherStrings.isPortuguese(this))));
         addButton(page, "BACK TO LAUNCHER", false, this::finish);
         setContentView(scroll);
+        scroll.requestApplyInsets();
     }
 
     private void openUrl(String url) {

@@ -116,7 +116,63 @@ final class LauncherStrings {
         put("Open GitHub", "Abrir GitHub");
         put("Device diagnostics copied.", "Diagnóstico do dispositivo copiado.");
         put("No browser is available. The diagnostics are copied.", "Nenhum navegador está disponível. O diagnóstico foi copiado.");
+        put("Advanced options", "Opções avançadas");
+        put("Experimental GPU driver", "Driver de GPU experimental");
+        put("GPU driver experiments", "Experimentos de driver de GPU");
+        put("Use System Driver", "Usar Driver do Sistema");
+        put("USE SYSTEM DRIVER", "USAR DRIVER DO SISTEMA");
+        put("USE IMPORTED DRIVER", "USAR DRIVER IMPORTADO");
+        put("REMOVE IMPORTED DRIVER", "REMOVER DRIVER IMPORTADO");
+        put("IMPORT ZIP / ADPKG", "IMPORTAR ZIP / ADPKG");
+        put("IMPORT ANOTHER ZIP / ADPKG", "IMPORTAR OUTRO ZIP / ADPKG");
+        put("Enable experimental driver?", "Ativar driver experimental?");
+        put("Enable anyway", "Ativar mesmo assim");
+        put("Remove custom driver?", "Remover driver personalizado?");
+        put("Remove", "Remover");
+        put("Close", "Fechar");
+        put("Choose files", "Escolher arquivos");
+        put("Open Mod Store", "Abrir Loja de Mods");
+        put("MOD STORE", "LOJA DE MODS");
+        put("Mod Store unavailable", "Loja de Mods indisponível");
+        put("Mod Store needs attention", "A Loja de Mods precisa de atenção");
+        put("Update needs attention", "A atualização precisa de atenção");
+        put("Seiyu needs attention", "Seiyu precisa de atenção");
+        put("Restore Seiyu", "Restaurar Seiyu");
+        put("Restore bundled copy", "Restaurar cópia incluída");
+        put("Restore Seiyu Paradise Penguin", "Restaurar Seiyu Paradise Penguin");
+        put("Seiyu Paradise Penguin", "Seiyu Paradise Penguin");
+        put("VIEW AND INSTALL", "VER E INSTALAR");
+        put("MANAGE MOD", "GERENCIAR MOD");
+        put("INSTALLED", "INSTALADO");
+        put("AVAILABLE", "DISPONÍVEL");
+        put("SELECTED", "SELECIONADO");
+        put("System Driver selected for the next launch.", "Driver do Sistema selecionado para a próxima inicialização.");
+        put("Custom driver selected for the next launch.", "Driver personalizado selecionado para a próxima inicialização.");
+        put("Custom driver removed.", "Driver personalizado removido.");
+        put("This device does not appear to use a Snapdragon / Adreno GPU. Turnip is not compatible here, so Skate 3 will stay on the System Driver.",
+            "Este dispositivo não parece usar uma GPU Snapdragon / Adreno. O Turnip não é compatível aqui, então o Skate 3 permanecerá no Driver do Sistema.");
+        put("A custom GPU driver is active. System Driver is the normal and recommended setting. Change this only while troubleshooting a device-specific graphics problem.",
+            "Um driver de GPU personalizado está ativo. O Driver do Sistema é a opção normal e recomendada. Altere isso apenas ao investigar um problema gráfico específico do dispositivo.");
+        put("Skate 3 is using the device System Driver. This is the recommended setting. If the game already works, leave these options unchanged.",
+            "O Skate 3 está usando o Driver do Sistema do dispositivo. Esta é a configuração recomendada. Se o jogo já funciona, deixe estas opções como estão.");
+        put("Seiyu comes with Skate 3 Mobile and is ready to skate. In game, press RB + Start and open Mods > Playable Character to switch between Seiyu and the original skater.",
+            "O Seiyu acompanha o Skate 3 Mobile e está pronto para jogar. No jogo, pressione RB + Start e abra Mods > Playable Character para alternar entre o Seiyu e o skatista original.");
+        put("Seiyu comes with Skate 3 Mobile, but his local files need to be restored. The original skater is still available.",
+            "O Seiyu acompanha o Skate 3 Mobile, mas seus arquivos locais precisam ser restaurados. O skatista original continua disponível.");
+        put("Seiyu is included with the app. Community character mods use size-limited, SHA-256 verified downloads before installation.",
+            "O Seiyu está incluído no aplicativo. Mods de personagens da comunidade usam downloads com limite de tamanho e verificação SHA-256 antes da instalação.");
+        put("Seiyu is bundled with the app and the original skater remains the default. Manual import is available only for development or restoring custom files. In game, press RB + Start and open Mods to switch characters.",
+            "O Seiyu vem incluído no aplicativo e o skatista original continua como padrão. A importação manual existe apenas para desenvolvimento ou restauração de arquivos personalizados. No jogo, pressione RB + Start e abra Mods para trocar de personagem.");
+        put("This removes only the downloaded mod files. Your game installation and original skater are not changed.",
+            "Isso remove apenas os arquivos baixados do mod. Sua instalação do jogo e o skatista original não serão alterados.");
+        put("Your existing game and mod files were not changed.",
+            "Seus arquivos existentes do jogo e dos mods não foram alterados.");
+        put("Could not open the app installer on this device.",
+            "Não foi possível abrir o instalador de aplicativos neste dispositivo.");
     }
+
+    private static final java.util.regex.Pattern BYTE_PROGRESS_OF =
+        java.util.regex.Pattern.compile("(\\d+(?:\\.\\d+)?\\s+(?:B|KB|MB|GB|TB)) of (\\d+(?:\\.\\d+)?\\s+(?:B|KB|MB|GB|TB))");
 
     private LauncherStrings() {}
 
@@ -163,6 +219,14 @@ final class LauncherStrings {
                 "Selecione sua ISO de Skate 3 para Xbox 360. Ela pode estar em Downloads, em um cartão SD ou em uma unidade USB conectada.")
                 .replace("Free space: ", "Espaço livre: ");
         }
+        if (english.startsWith("Could not check for updates: ")) {
+            return "Não foi possível procurar atualizações: " +
+                english.substring("Could not check for updates: ".length());
+        }
+        if (english.startsWith("The app update was not installed: ")) {
+            return "A atualização do aplicativo não foi instalada: " +
+                english.substring("The app update was not installed: ".length());
+        }
         if (english.startsWith("Checking ")) return "Verificando " + english.substring(9);
         if (english.startsWith("Reading ")) return "Lendo " + english.substring(8);
         if (english.startsWith("Starting ")) return "Iniciando " + english.substring(9);
@@ -182,7 +246,15 @@ final class LauncherStrings {
             return "A instalação foi interrompida: " +
                 text(context, english.substring("Setup stopped: ".length()));
         }
-        if (english.contains(" of ")) return english.replace(" of ", " de ");
+        if (english.startsWith("USE SYSTEM DRIVER  •  SELECTED")) {
+            return "USAR DRIVER DO SISTEMA  •  SELECIONADO";
+        }
+        if (english.startsWith("USE IMPORTED DRIVER  •  SELECTED")) {
+            return "USAR DRIVER IMPORTADO  •  SELECIONADO";
+        }
+        if (BYTE_PROGRESS_OF.matcher(english).find()) {
+            return BYTE_PROGRESS_OF.matcher(english).replaceAll("$1 de $2");
+        }
         return english;
     }
 

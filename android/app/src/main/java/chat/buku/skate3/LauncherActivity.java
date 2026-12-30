@@ -8,6 +8,8 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,8 +18,10 @@ import android.os.StatFs;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -79,6 +83,7 @@ public class LauncherActivity extends Activity {
     private Button updateButton;
     private Button reportButton;
     private AlertDialog modStoreListDialog;
+    private AlertDialog activeDialog;
     private boolean busy;
     private boolean checkingUpdate;
     private boolean updatePromptShown;
@@ -87,6 +92,7 @@ public class LauncherActivity extends Activity {
     private AppUpdater.UpdateInfo availableUpdate;
     private File pendingUpdateApk;
     private long lastProgressUpdate;
+    private long lastDownloadProgressUpdate;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -120,23 +126,61 @@ public class LauncherActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        dismissModStoreList();
+        if (activeDialog != null) {
+            AlertDialog dialog = activeDialog;
+            activeDialog = null;
+            dialog.dismiss();
+        }
         super.onDestroy();
         if (isFinishing()) {
             worker.shutdownNow();
         }
     }
 
+    private boolean isActivityAlive() {
+        return !isFinishing() && !isDestroyed();
+    }
+
+    private void showDialog(AlertDialog dialog) {
+        if (!isActivityAlive()) return;
+        activeDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (activeDialog == dialog) activeDialog = null;
+        });
+        dialog.show();
+    }
+
     private void buildInterface() {
         int padding = dp(24);
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.rgb(10, 10, 12));
+        scroll.setFillViewport(true);
+
+        FrameLayout center = new FrameLayout(this);
+        scroll.addView(center, new ScrollView.LayoutParams(
+            ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER_HORIZONTAL);
         content.setPadding(padding, dp(28), padding, dp(28));
-        scroll.addView(content, new ScrollView.LayoutParams(
-            ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        int maxWidth = dp(560);
+        FrameLayout.LayoutParams contentParams = new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER_HORIZONTAL);
+        center.addView(content, contentParams);
+
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets safe = insets.getInsets(
+                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            int available = getResources().getDisplayMetrics().widthPixels - safe.left - safe.right;
+            contentParams.width = available > maxWidth
+                ? maxWidth : FrameLayout.LayoutParams.MATCH_PARENT;
+            content.setLayoutParams(contentParams);
+            return insets;
+        });
 
         LinearLayout brandRow = new LinearLayout(this);
         brandRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -151,9 +195,10 @@ public class LauncherActivity extends Activity {
         content.addView(brandRow, matchWrap(dp(8)));
 
         languageButton = actionButton(false);
+        languageButton.setMinHeight(dp(44));
         setButton(languageButton, LauncherStrings.languageButton(this),
                   view -> showLanguagePicker(), false);
-        content.addView(languageButton, matchFixed(dp(44), dp(12)));
+        content.addView(languageButton, matchWrap(dp(12)));
 
         TextView eyebrow = text("PHONE-ONLY INSTALLER", 13, Color.rgb(255, 112, 28));
         eyebrow.setGravity(Gravity.CENTER);
@@ -161,7 +206,7 @@ public class LauncherActivity extends Activity {
 
         TextView title = text("SKATE 3", 30, Color.WHITE);
         title.setGravity(Gravity.CENTER);
-        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
         content.addView(title, matchWrap(dp(8)));
 
         TextView intro = text(
@@ -172,7 +217,7 @@ public class LauncherActivity extends Activity {
         content.addView(intro, matchWrap(dp(24)));
 
         statusText = text("Checking installation...", 20, Color.WHITE);
-        statusText.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        statusText.setTypeface(Typeface.DEFAULT_BOLD);
         statusText.setGravity(Gravity.CENTER);
         content.addView(statusText, matchWrap(dp(8)));
 
@@ -184,6 +229,7 @@ public class LauncherActivity extends Activity {
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(1000);
         progressBar.setProgressTintList(ColorStateList.valueOf(Color.rgb(255, 104, 24)));
+        progressBar.setIndeterminateTintList(ColorStateList.valueOf(Color.rgb(255, 104, 24)));
         progressBar.setVisibility(View.GONE);
         content.addView(progressBar, matchFixed(dp(10), dp(18)));
 
@@ -195,18 +241,26 @@ public class LauncherActivity extends Activity {
         tertiaryButton = actionButton(false);
         updateButton = actionButton(false);
         reportButton = actionButton(false);
-        content.addView(primaryButton, matchFixed(dp(58), dp(10)));
-        content.addView(characterButton, matchFixed(dp(54), dp(10)));
-        content.addView(submitModButton, matchFixed(dp(54), dp(10)));
+        primaryButton.setMinHeight(dp(58));
+        characterButton.setMinHeight(dp(54));
+        submitModButton.setMinHeight(dp(54));
+        secondaryButton.setMinHeight(dp(54));
+        tertiaryButton.setMinHeight(dp(54));
+        updateButton.setMinHeight(dp(50));
+        reportButton.setMinHeight(dp(50));
+        gpuDriverButton.setMinHeight(dp(48));
+        content.addView(primaryButton, matchWrap(dp(10)));
+        content.addView(characterButton, matchWrap(dp(10)));
+        content.addView(submitModButton, matchWrap(dp(10)));
         setButton(submitModButton, "SUBMIT A MOD", view -> openModSubmission(), false);
-        content.addView(secondaryButton, matchFixed(dp(54), dp(10)));
-        content.addView(tertiaryButton, matchFixed(dp(54), dp(10)));
-        content.addView(updateButton, matchFixed(dp(50), dp(18)));
+        content.addView(secondaryButton, matchWrap(dp(10)));
+        content.addView(tertiaryButton, matchWrap(dp(10)));
+        content.addView(updateButton, matchWrap(dp(10)));
         setButton(updateButton, "CHECK FOR APP UPDATES", view -> checkForAppUpdate(true), false);
-        content.addView(reportButton, matchFixed(dp(50), dp(18)));
+        content.addView(reportButton, matchWrap(dp(10)));
         setButton(reportButton, "BUG REPORT / DEVICE DIAGNOSTICS",
                   view -> BugReporter.show(this), false);
-        content.addView(gpuDriverButton, matchFixed(dp(46), dp(18)));
+        content.addView(gpuDriverButton, matchWrap(dp(18)));
 
         TextView requirements = text(
             "Requires Android 13+, ARM64, Vulkan, and about 8 GB free after the ISO is already on your device or USB drive. Touch controls are included.",
@@ -216,6 +270,7 @@ public class LauncherActivity extends Activity {
         content.addView(requirements, matchWrap(dp(18)));
 
         setContentView(scroll);
+        scroll.requestApplyInsets();
     }
 
     private void showLanguagePicker() {
@@ -234,7 +289,7 @@ public class LauncherActivity extends Activity {
                 recreate();
             });
         });
-        dialog.show();
+        showDialog(dialog);
     }
 
     private void refreshInterface() {
@@ -242,6 +297,7 @@ public class LauncherActivity extends Activity {
             return;
         }
         setButtonsEnabled(true);
+        progressBar.setIndeterminate(false);
         progressBar.setVisibility(View.GONE);
         String unsupported = compatibilityProblem();
         if (unsupported != null) {
@@ -419,6 +475,7 @@ public class LauncherActivity extends Activity {
         runOnUiThread(() -> {
             setLocalizedText(statusText, "INSTALLING TITLE UPDATE 3");
             setLocalizedText(detailText, "Downloading and verifying 1.7 MB...");
+            progressBar.setIndeterminate(true);
             progressBar.setProgress(0);
             progressBar.setVisibility(View.VISIBLE);
         });
@@ -468,6 +525,7 @@ public class LauncherActivity extends Activity {
         runOnUiThread(() -> {
             busy = false;
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            progressBar.setIndeterminate(false);
             progressBar.setProgress(1000);
             setLocalizedText(statusText, "INSTALLATION COMPLETE");
             setLocalizedText(detailText, "Your files were verified and stayed on this device.");
@@ -487,6 +545,7 @@ public class LauncherActivity extends Activity {
         lastProgressUpdate = now;
         int progress = total > 0 ? (int) Math.min(1000, copied * 1000 / total) : 0;
         runOnUiThread(() -> {
+            progressBar.setIndeterminate(total <= 0);
             progressBar.setProgress(progress);
             setLocalizedText(detailText, humanBytes(copied) + " of " + humanBytes(total) +
                                              "\n" + currentFile);
@@ -494,8 +553,15 @@ public class LauncherActivity extends Activity {
     }
 
     private void showDownloadProgress(long copied, long total, String message) {
+        long now = System.nanoTime();
+        if (copied > 0 && (total <= 0 || copied < total) &&
+            now - lastDownloadProgressUpdate < 100_000_000L) {
+            return;
+        }
+        lastDownloadProgressUpdate = now;
         int progress = total > 0 ? (int) Math.min(1000, copied * 1000 / total) : 0;
         runOnUiThread(() -> {
+            progressBar.setIndeterminate(total <= 0);
             progressBar.setProgress(progress);
             setLocalizedText(detailText, message + "\n" + humanBytes(copied) +
                                          (total > 0 ? " of " + humanBytes(total) : ""));
@@ -524,6 +590,7 @@ public class LauncherActivity extends Activity {
                     checkingUpdate = false;
                     availableUpdate = result;
                     refreshUpdateButton();
+                    if (!isActivityAlive()) return;
                     if (result != null && (!updatePromptShown || manual)) {
                         updatePromptShown = true;
                         showUpdatePrompt(result);
@@ -536,10 +603,10 @@ public class LauncherActivity extends Activity {
                 appendLog("Update check failed: " + stackTrace(exception));
                 runOnUiThread(() -> {
                     checkingUpdate = false;
-                    updateButton.setEnabled(true);
+                    updateButton.setEnabled(!busy);
                     updateButton.setText(localize("CHECK FOR APP UPDATES"));
-                    if (manual) {
-                        Toast.makeText(this, "Could not check for updates: " +
+                    if (manual && isActivityAlive()) {
+                        Toast.makeText(this, localize("Could not check for updates: ") +
                                        cleanMessage(exception), Toast.LENGTH_LONG).show();
                     }
                 });
@@ -554,15 +621,16 @@ public class LauncherActivity extends Activity {
             setButton(updateButton, "UPDATE TO " + availableUpdate.versionName,
                       view -> showUpdatePrompt(availableUpdate), false);
         }
+        updateButton.setEnabled(!busy && !checkingUpdate);
     }
 
     private void showUpdatePrompt(AppUpdater.UpdateInfo info) {
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
             .setTitle("Skate 3 " + info.versionName)
             .setMessage(info.notes + "\n\n" + localize("The app will verify the download, then Android will ask you to tap Install. Your game files and settings stay in place."))
             .setNegativeButton(localize("Later"), null)
             .setPositiveButton(localize("Download update"), (dialog, which) -> downloadAppUpdate(info))
-            .show();
+            .create());
     }
 
     private void downloadAppUpdate(AppUpdater.UpdateInfo info) {
@@ -577,28 +645,45 @@ public class LauncherActivity extends Activity {
                 runOnUiThread(() -> {
                     busy = false;
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    progressBar.setIndeterminate(false);
                     progressBar.setProgress(1000);
                     setLocalizedText(statusText, "UPDATE VERIFIED");
                     setLocalizedText(detailText, "Android will now open the installer. Your game files stay in place.");
                     setButtonsEnabled(true);
-                    boolean opened = AppUpdater.install(this, apk);
-                    awaitingInstallPermission = !opened;
-                    if (opened) pendingUpdateApk = null;
-                    else Toast.makeText(this,
-                        localize("Allow installs from Skate 3, then return here."),
-                        Toast.LENGTH_LONG).show();
+                    if (!isActivityAlive()) return;
+                    try {
+                        boolean opened = AppUpdater.install(this, apk);
+                        awaitingInstallPermission = !opened;
+                        if (opened) pendingUpdateApk = null;
+                        else Toast.makeText(this,
+                            localize("Allow installs from Skate 3, then return here."),
+                            Toast.LENGTH_LONG).show();
+                    } catch (ActivityNotFoundException | SecurityException installError) {
+                        appendLog("Could not open installer: " + stackTrace(installError));
+                        Toast.makeText(this,
+                            localize("Could not open the app installer on this device."),
+                            Toast.LENGTH_LONG).show();
+                    }
                 });
             } catch (Exception exception) {
                 appendLog("App update failed: " + stackTrace(exception));
                 runOnUiThread(() -> {
                     busy = false;
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    progressBar.setIndeterminate(false);
                     progressBar.setVisibility(View.GONE);
-                    new AlertDialog.Builder(this)
-                        .setTitle("Update needs attention")
-                        .setMessage("The app update was not installed: " + cleanMessage(exception))
-                        .setPositiveButton("OK", (dialog, which) -> refreshInterface())
-                        .show();
+                    if (!isActivityAlive()) return;
+                    AlertDialog dialog = new AlertDialog.Builder(this)
+                        .setTitle(localize("Update needs attention"))
+                        .setMessage(localize("The app update was not installed: ") + cleanMessage(exception))
+                        .setPositiveButton("OK", null)
+                        .create();
+                    dialog.setOnDismissListener(ignored -> {
+                        if (activeDialog == dialog) activeDialog = null;
+                        if (isActivityAlive()) refreshInterface();
+                    });
+                    activeDialog = dialog;
+                    dialog.show();
                 });
             }
         });
@@ -625,10 +710,13 @@ public class LauncherActivity extends Activity {
                 runOnUiThread(() -> {
                     busy = false;
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    progressBar.setIndeterminate(false);
                     progressBar.setProgress(1000);
-                    Toast.makeText(this,
-                        "Seiyu is included and ready in RB + Start > Mods.",
-                        Toast.LENGTH_LONG).show();
+                    if (isActivityAlive()) {
+                        Toast.makeText(this,
+                            "Seiyu is included and ready in RB + Start > Mods.",
+                            Toast.LENGTH_LONG).show();
+                    }
                     refreshInterface();
                 });
             } catch (Exception exception) {
@@ -636,14 +724,22 @@ public class LauncherActivity extends Activity {
                 runOnUiThread(() -> {
                     busy = false;
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    progressBar.setIndeterminate(false);
                     progressBar.setVisibility(View.GONE);
-                    new AlertDialog.Builder(this)
-                        .setTitle("Seiyu needs attention")
+                    if (!isActivityAlive()) return;
+                    AlertDialog dialog = new AlertDialog.Builder(this)
+                        .setTitle(localize("Seiyu needs attention"))
                         .setMessage("The included Seiyu files could not be installed: " +
                                     cleanMessage(exception) +
                                     "\n\nSkate 3 can still use the original skater. You can retry from Characters.")
-                        .setPositiveButton("OK", (dialog, which) -> refreshInterface())
-                        .show();
+                        .setPositiveButton("OK", null)
+                        .create();
+                    dialog.setOnDismissListener(ignored -> {
+                        if (activeDialog == dialog) activeDialog = null;
+                        if (isActivityAlive()) refreshInterface();
+                    });
+                    activeDialog = dialog;
+                    dialog.show();
                 });
             }
         });
@@ -652,15 +748,16 @@ public class LauncherActivity extends Activity {
 
     private void showSeiyuIncluded(File activeGame) {
         boolean ready = BundledMods.isSeiyuReady(activeGame.toPath());
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
-            .setTitle("Seiyu Paradise Penguin")
-            .setMessage(ready
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle(localize("Seiyu Paradise Penguin"))
+            .setMessage(localize(ready
                 ? "Seiyu comes with Skate 3 Mobile and is ready to skate. In game, press RB + Start and open Mods > Playable Character to switch between Seiyu and the original skater."
-                : "Seiyu comes with Skate 3 Mobile, but his local files need to be restored. The original skater is still available.")
-            .setNegativeButton("Close", null)
-            .setPositiveButton("Open Mod Store", (ignored, which) -> openModStore())
-            .setNeutralButton("Restore Seiyu", (ignored, which) -> restoreBundledSeiyu());
-        dialog.show();
+                : "Seiyu comes with Skate 3 Mobile, but his local files need to be restored. The original skater is still available."))
+            .setNegativeButton(localize("Close"), null)
+            .setPositiveButton(localize("Open Mod Store"), (ignored, which) -> openModStore())
+            .setNeutralButton(localize("Restore Seiyu"), (ignored, which) -> restoreBundledSeiyu())
+            .create();
+        showDialog(dialog);
     }
 
     private void restoreBundledSeiyu() {
@@ -673,6 +770,7 @@ public class LauncherActivity extends Activity {
                 runOnUiThread(() -> {
                     busy = false;
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    progressBar.setIndeterminate(false);
                     progressBar.setProgress(1000);
                     Toast.makeText(this, "Seiyu restored and ready.", Toast.LENGTH_LONG).show();
                     refreshInterface();
@@ -699,19 +797,19 @@ public class LauncherActivity extends Activity {
             ? "A custom GPU driver is active. System Driver is the normal and recommended setting. Change this only while troubleshooting a device-specific graphics problem."
             : "Skate 3 is using the device System Driver. This is the recommended setting. If the game already works, leave these options unchanged.";
         AlertDialog.Builder dialog = new AlertDialog.Builder(this)
-            .setTitle("Advanced options")
-            .setMessage(message)
-            .setNegativeButton("Close", null);
+            .setTitle(localize("Advanced options"))
+            .setMessage(localize(message))
+            .setNegativeButton(localize("Close"), null);
         if (CustomGpuDriver.isLikelyAdrenoDevice()) {
-            dialog.setPositiveButton("GPU driver experiments",
+            dialog.setPositiveButton(localize("GPU driver experiments"),
                                      (ignored, which) -> showGpuDriverMenu());
             if (customActive) {
                 // Keep recovery available from the first dialog even if a
                 // vendor theme or a broken custom driver makes the detailed
                 // choices difficult to use.
-                dialog.setNeutralButton("Use System Driver", (ignored, which) -> {
+                dialog.setNeutralButton(localize("Use System Driver"), (ignored, which) -> {
                     CustomGpuDriver.useSystem(this);
-                    Toast.makeText(this, "System Driver selected for the next launch.",
+                    Toast.makeText(this, localize("System Driver selected for the next launch."),
                                    Toast.LENGTH_LONG).show();
                     refreshInterface();
                 });
@@ -719,16 +817,16 @@ public class LauncherActivity extends Activity {
         } else {
             dialog.setPositiveButton("OK", null);
         }
-        dialog.show();
+        showDialog(dialog.create());
     }
 
     private void showGpuDriverMenu() {
         if (!CustomGpuDriver.isLikelyAdrenoDevice()) {
-            new AlertDialog.Builder(this)
-                .setTitle("Experimental GPU driver")
-                .setMessage("This device does not appear to use a Snapdragon / Adreno GPU. Turnip is not compatible here, so Skate 3 will stay on the System Driver.")
+            showDialog(new AlertDialog.Builder(this)
+                .setTitle(localize("Experimental GPU driver"))
+                .setMessage(localize("This device does not appear to use a Snapdragon / Adreno GPU. Turnip is not compatible here, so Skate 3 will stay on the System Driver."))
                 .setPositiveButton("OK", null)
-                .show();
+                .create());
             return;
         }
 
@@ -739,11 +837,14 @@ public class LauncherActivity extends Activity {
         // Do not combine AlertDialog.setMessage and setItems here. Samsung,
         // Retroid and AYN vendor themes have all shipped dialog layouts that
         // measure the message at full height and leave the item list invisible.
-        // A real custom panel gives every action its own visible, focusable
-        // button and also works with controller/keyboard navigation.
+        // A real custom panel inside a ScrollView gives every action its own
+        // visible, reachable, focusable button even on short landscape screens.
+        ScrollView scroll = new ScrollView(this);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(22), dp(8), dp(22), dp(6));
+        scroll.addView(panel, new ScrollView.LayoutParams(
+            ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
         String details = "Selected: " + selected +
             "\n\nSystem Driver is recommended. Custom drivers are optional and only intended for troubleshooting Snapdragon / Adreno devices.";
@@ -756,63 +857,67 @@ public class LauncherActivity extends Activity {
         panel.addView(description, matchWrap(dp(16)));
 
         AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("Experimental GPU driver")
-            .setView(panel)
-            .setNegativeButton("Close", null)
+            .setTitle(localize("Experimental GPU driver"))
+            .setView(scroll)
+            .setNegativeButton(localize("Close"), null)
             .create();
 
         Button system = actionButton(false);
+        system.setMinHeight(dp(50));
         setButton(system, "USE SYSTEM DRIVER" +
                   (driver == null || !driver.enabled ? "  •  SELECTED" : ""), view -> {
             CustomGpuDriver.useSystem(this);
-            Toast.makeText(this, "System Driver selected for the next launch.",
+            Toast.makeText(this, localize("System Driver selected for the next launch."),
                            Toast.LENGTH_LONG).show();
             dialog.dismiss();
             refreshInterface();
         }, false);
-        panel.addView(system, matchFixed(dp(52), dp(8)));
+        panel.addView(system, matchWrap(dp(8)));
 
         if (driver != null) {
             Button custom = actionButton(false);
+            custom.setMinHeight(dp(50));
             setButton(custom, "USE IMPORTED DRIVER" +
                       (driver.enabled ? "  •  SELECTED" : ""), view -> {
                 dialog.dismiss();
                 confirmCustomGpuDriver(driver);
             }, false);
-            panel.addView(custom, matchFixed(dp(52), dp(8)));
+            panel.addView(custom, matchWrap(dp(8)));
         }
 
         Button importDriver = actionButton(false);
+        importDriver.setMinHeight(dp(50));
         setButton(importDriver,
                   driver == null ? "IMPORT ZIP / ADPKG" : "IMPORT ANOTHER ZIP / ADPKG",
                   view -> {
                       dialog.dismiss();
                       pickGpuDriver();
                   }, false);
-        panel.addView(importDriver, matchFixed(dp(52), dp(8)));
+        panel.addView(importDriver, matchWrap(dp(8)));
 
         if (driver != null) {
             Button remove = actionButton(false);
+            remove.setMinHeight(dp(50));
             setButton(remove, "REMOVE IMPORTED DRIVER", view -> {
                 dialog.dismiss();
                 confirmRemoveGpuDriver(driver);
             }, false);
-            panel.addView(remove, matchFixed(dp(52), 0));
+            panel.addView(remove, matchWrap(0));
         }
 
-        dialog.show();
+        showDialog(dialog);
     }
 
     private void confirmCustomGpuDriver(CustomGpuDriver.Driver driver) {
-        new AlertDialog.Builder(this)
-            .setTitle("Enable experimental driver?")
+        showDialog(new AlertDialog.Builder(this)
+            .setTitle(localize("Enable experimental driver?"))
             .setMessage("Do not enable this if Skate 3 already works. " + driver.label() +
                         " will replace the working System Driver only inside Skate 3. It may crash, black-screen, or render incorrectly. You can return here and restore System Driver.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Enable anyway", (dialog, which) -> {
+            .setNegativeButton(localize("Cancel"), null)
+            .setPositiveButton(localize("Enable anyway"), (dialog, which) -> {
                 try {
                     CustomGpuDriver.useCustom(this);
-                    Toast.makeText(this, "Custom driver selected for the next launch.",
+                    Toast.makeText(this, localize("Custom driver selected for the next launch."),
                                    Toast.LENGTH_LONG).show();
                     refreshInterface();
                 } catch (IOException exception) {
@@ -820,7 +925,7 @@ public class LauncherActivity extends Activity {
                                 cleanMessage(exception), exception);
                 }
             })
-            .show();
+            .create());
     }
 
     private void pickGpuDriver() {
@@ -838,6 +943,7 @@ public class LauncherActivity extends Activity {
         try {
             startActivityForResult(intent, REQUEST_GPU_DRIVER);
         } catch (ActivityNotFoundException exception) {
+            intent.removeExtra(Intent.EXTRA_MIME_TYPES);
             try {
                 startActivityForResult(intent, REQUEST_GPU_DRIVER);
             } catch (ActivityNotFoundException second) {
@@ -856,6 +962,7 @@ public class LauncherActivity extends Activity {
                 runOnUiThread(() -> {
                     busy = false;
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    progressBar.setIndeterminate(false);
                     progressBar.setVisibility(View.GONE);
                     Toast.makeText(this, driver.label() +
                         " imported but not enabled. System Driver remains selected.",
@@ -870,22 +977,22 @@ public class LauncherActivity extends Activity {
     }
 
     private void confirmRemoveGpuDriver(CustomGpuDriver.Driver driver) {
-        new AlertDialog.Builder(this)
-            .setTitle("Remove custom driver?")
+        showDialog(new AlertDialog.Builder(this)
+            .setTitle(localize("Remove custom driver?"))
             .setMessage("This removes " + driver.label() +
                         " from Skate 3 and selects the System Driver.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Remove", (dialog, which) -> {
+            .setNegativeButton(localize("Cancel"), null)
+            .setPositiveButton(localize("Remove"), (dialog, which) -> {
                 try {
                     CustomGpuDriver.remove(this);
-                    Toast.makeText(this, "Custom driver removed.", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, localize("Custom driver removed."), Toast.LENGTH_SHORT).show();
                     refreshInterface();
                 } catch (IOException exception) {
                     showFailure("Could not remove the custom GPU driver: " +
                                 cleanMessage(exception), exception);
                 }
             })
-            .show();
+            .create());
     }
 
     private File activeGameDirectory() {
@@ -909,24 +1016,27 @@ public class LauncherActivity extends Activity {
                 runOnUiThread(() -> {
                     busy = false;
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    progressBar.setIndeterminate(false);
                     progressBar.setVisibility(View.GONE);
                     refreshInterface();
-                    showModStoreList(mods, installed);
+                    if (isActivityAlive()) showModStoreList(mods, installed);
                 });
             } catch (Exception exception) {
                 appendLog("Mod Store catalog failed: " + stackTrace(exception));
                 runOnUiThread(() -> {
                     busy = false;
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    progressBar.setIndeterminate(false);
                     progressBar.setVisibility(View.GONE);
                     refreshInterface();
-                    new AlertDialog.Builder(this)
-                        .setTitle("Mod Store unavailable")
+                    if (!isActivityAlive()) return;
+                    showDialog(new AlertDialog.Builder(this)
+                        .setTitle(localize("Mod Store unavailable"))
                         .setMessage("The online catalog could not be loaded: " +
                                     cleanMessage(exception) +
                                     "\n\nSeiyu is included with the app and remains available offline.")
-                        .setPositiveButton("Close", null)
-                        .show();
+                        .setPositiveButton(localize("Close"), null)
+                        .create());
                 });
             }
         });
@@ -940,10 +1050,9 @@ public class LauncherActivity extends Activity {
 
     private void showModStoreList(List<ModStore.Mod> mods, boolean[] installed) {
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.rgb(15, 15, 18));
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(18), dp(18), dp(18), dp(6));
+        list.setPadding(dp(18), dp(14), dp(18), dp(6));
         scroll.addView(list, new ScrollView.LayoutParams(
             ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
@@ -954,8 +1063,9 @@ public class LauncherActivity extends Activity {
         list.addView(intro, matchWrap(dp(16)));
 
         Button submit = actionButton(false);
+        submit.setMinHeight(dp(50));
         setButton(submit, "SUBMIT A MOD", view -> openModSubmission(), false);
-        list.addView(submit, matchFixed(dp(52), dp(16)));
+        list.addView(submit, matchWrap(dp(16)));
 
         for (int index = 0; index < mods.size(); ++index) {
             ModStore.Mod mod = mods.get(index);
@@ -966,14 +1076,14 @@ public class LauncherActivity extends Activity {
             card.setBackgroundColor(Color.rgb(31, 31, 37));
 
             TextView name = text(mod.name, 20, Color.WHITE);
-            name.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            name.setTypeface(Typeface.DEFAULT_BOLD);
             card.addView(name, matchWrap(dp(5)));
 
             TextView meta = text(
-                (modInstalled ? "INSTALLED" : "AVAILABLE") + "  •  v" + mod.version +
+                localize(modInstalled ? "INSTALLED" : "AVAILABLE") + "  •  v" + mod.version +
                 "  •  " + humanBytes(mod.downloadSize()),
                 12, modInstalled ? Color.rgb(65, 215, 255) : Color.rgb(255, 112, 28));
-            meta.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            meta.setTypeface(Typeface.DEFAULT_BOLD);
             card.addView(meta, matchWrap(dp(8)));
 
             TextView description = text(mod.description, 14, Color.rgb(180, 180, 188));
@@ -981,18 +1091,19 @@ public class LauncherActivity extends Activity {
             card.addView(description, matchWrap(dp(12)));
 
             Button open = actionButton(!modInstalled);
+            open.setMinHeight(dp(48));
             setButton(open, modInstalled ? "MANAGE MOD" : "VIEW AND INSTALL",
                       view -> {
                           dismissModStoreList();
                           showModStoreDetails(mod, modInstalled);
                       }, !modInstalled);
-            card.addView(open, matchFixed(dp(48), 0));
+            card.addView(open, matchWrap(0));
             list.addView(card, matchWrap(dp(12)));
         }
         AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("MOD STORE")
+            .setTitle(localize("MOD STORE"))
             .setView(scroll)
-            .setNegativeButton("Close", null)
+            .setNegativeButton(localize("Close"), null)
             .create();
         modStoreListDialog = dialog;
         dialog.setOnDismissListener(ignored -> {
@@ -1011,10 +1122,12 @@ public class LauncherActivity extends Activity {
 
     private void showModStoreDetails(ModStore.Mod mod, boolean installed) {
         boolean bundledSeiyu = mod.id.equals("seiyu-paradise-penguin");
+        ScrollView scroll = new ScrollView(this);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(22), dp(18), dp(22), dp(12));
-        panel.setBackgroundColor(Color.rgb(15, 15, 18));
+        panel.setPadding(dp(22), dp(14), dp(22), dp(12));
+        scroll.addView(panel, new ScrollView.LayoutParams(
+            ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
         TextView description = text(mod.description, 15, Color.rgb(210, 210, 216));
         description.setLineSpacing(0, 1.15f);
@@ -1031,19 +1144,19 @@ public class LauncherActivity extends Activity {
 
         AlertDialog.Builder dialog = new AlertDialog.Builder(this)
             .setTitle(mod.name)
-            .setView(panel)
-            .setNegativeButton("Close", null);
+            .setView(scroll)
+            .setNegativeButton(localize("Close"), null);
         if (bundledSeiyu) {
-            dialog.setPositiveButton("Restore bundled copy",
+            dialog.setPositiveButton(localize("Restore bundled copy"),
                                      (ignored, which) -> restoreBundledSeiyu());
         } else {
             dialog.setPositiveButton(installed ? "Reinstall" : "Install",
                                      (ignored, which) -> installStoreMod(mod));
         }
         if (installed && !bundledSeiyu) {
-            dialog.setNeutralButton("Remove", (ignored, which) -> confirmRemoveStoreMod(mod));
+            dialog.setNeutralButton(localize("Remove"), (ignored, which) -> confirmRemoveStoreMod(mod));
         }
-        dialog.show();
+        showDialog(dialog.create());
     }
 
     private void installStoreMod(ModStore.Mod mod) {
@@ -1058,10 +1171,13 @@ public class LauncherActivity extends Activity {
                 runOnUiThread(() -> {
                     busy = false;
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    progressBar.setIndeterminate(false);
                     progressBar.setProgress(1000);
-                    Toast.makeText(this, mod.name +
-                        " installed. Select it in RB + Start > Mods.",
-                        Toast.LENGTH_LONG).show();
+                    if (isActivityAlive()) {
+                        Toast.makeText(this, mod.name +
+                            " installed. Select it in RB + Start > Mods.",
+                            Toast.LENGTH_LONG).show();
+                    }
                     refreshInterface();
                 });
             } catch (Exception exception) {
@@ -1072,12 +1188,12 @@ public class LauncherActivity extends Activity {
     }
 
     private void confirmRemoveStoreMod(ModStore.Mod mod) {
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
             .setTitle("Remove " + mod.name + "?")
             .setMessage("This removes only the downloaded mod files. Your game installation and original skater are not changed.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Remove", (dialog, which) -> removeStoreMod(mod))
-            .show();
+            .setNegativeButton(localize("Cancel"), null)
+            .setPositiveButton(localize("Remove"), (dialog, which) -> removeStoreMod(mod))
+            .create());
     }
 
     private void removeStoreMod(ModStore.Mod mod) {
@@ -1105,22 +1221,30 @@ public class LauncherActivity extends Activity {
         runOnUiThread(() -> {
             busy = false;
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            progressBar.setIndeterminate(false);
             progressBar.setVisibility(View.GONE);
-            new AlertDialog.Builder(this)
-                .setTitle("Mod Store needs attention")
-                .setMessage(message + "\n\nYour existing game and mod files were not changed.")
-                .setPositiveButton("OK", (dialog, which) -> refreshInterface())
-                .show();
+            if (!isActivityAlive()) return;
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(localize("Mod Store needs attention"))
+                .setMessage(message + "\n\n" + localize("Your existing game and mod files were not changed."))
+                .setPositiveButton("OK", null)
+                .create();
+            dialog.setOnDismissListener(ignored -> {
+                if (activeDialog == dialog) activeDialog = null;
+                if (isActivityAlive()) refreshInterface();
+            });
+            activeDialog = dialog;
+            dialog.show();
         });
     }
 
     private void explainSeiyuInstall() {
-        new AlertDialog.Builder(this)
-            .setTitle("Restore Seiyu Paradise Penguin")
-            .setMessage("Seiyu is bundled with the app and the original skater remains the default. Manual import is available only for development or restoring custom files. In game, press RB + Start and open Mods to switch characters.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Choose files", (dialog, which) -> pickSeiyuModel())
-            .show();
+        showDialog(new AlertDialog.Builder(this)
+            .setTitle(localize("Restore Seiyu Paradise Penguin"))
+            .setMessage(localize("Seiyu is bundled with the app and the original skater remains the default. Manual import is available only for development or restoring custom files. In game, press RB + Start and open Mods to switch characters."))
+            .setNegativeButton(localize("Cancel"), null)
+            .setPositiveButton(localize("Choose files"), (dialog, which) -> pickSeiyuModel())
+            .create());
     }
 
     private void pickSeiyuModel() {
@@ -1129,7 +1253,11 @@ public class LauncherActivity extends Activity {
         intent.setType("*/*");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.putExtra(Intent.EXTRA_TITLE, "Choose Seiyu base.obj");
-        startActivityForResult(intent, REQUEST_SEIYU_MODEL);
+        try {
+            startActivityForResult(intent, REQUEST_SEIYU_MODEL);
+        } catch (ActivityNotFoundException exception) {
+            showFailure("Android could not open its file picker.", exception);
+        }
     }
 
     private void pickSeiyuTexture() {
@@ -1138,7 +1266,11 @@ public class LauncherActivity extends Activity {
         intent.setType("image/png");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.putExtra(Intent.EXTRA_TITLE, "Choose Seiyu texture_diffuse.png");
-        startActivityForResult(intent, REQUEST_SEIYU_TEXTURE);
+        try {
+            startActivityForResult(intent, REQUEST_SEIYU_TEXTURE);
+        } catch (ActivityNotFoundException exception) {
+            showFailure("Android could not open its file picker.", exception);
+        }
     }
 
     private void importSeiyuModel(Uri uri) {
@@ -1293,21 +1425,21 @@ public class LauncherActivity extends Activity {
     }
 
     private void confirmReinstall() {
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
             .setTitle(localize("Repair or reinstall?"))
             .setMessage(localize("This removes the extracted game files from this app, then lets you select your ISO again. Your original ISO is not changed."))
             .setNegativeButton(localize("Cancel"), null)
             .setPositiveButton(localize("Continue"), (dialog, which) -> startOver())
-            .show();
+            .create());
     }
 
     private void confirmStartOver() {
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
             .setTitle(localize("Discard partial setup?"))
             .setMessage(localize("Only the incomplete copy created by this installer will be removed. Your original ISO is not changed."))
             .setNegativeButton(localize("Cancel"), null)
             .setPositiveButton(localize("Start over"), (dialog, which) -> startOver())
-            .show();
+            .create());
     }
 
     private void startOver() {
@@ -1331,16 +1463,38 @@ public class LauncherActivity extends Activity {
         String contents = localize("No setup log has been written yet.");
         try {
             if (setupLog.isFile()) {
-                contents = new String(Files.readAllBytes(setupLog.toPath()), StandardCharsets.UTF_8);
+                long length = setupLog.length();
+                final long maxBytes = 64L * 1024;
+                if (length <= maxBytes) {
+                    contents = new String(Files.readAllBytes(setupLog.toPath()), StandardCharsets.UTF_8);
+                } else {
+                    byte[] tail = new byte[(int) maxBytes];
+                    try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(setupLog, "r")) {
+                        raf.seek(length - maxBytes);
+                        raf.readFully(tail);
+                    }
+                    contents = "...\n" + new String(tail, StandardCharsets.UTF_8);
+                }
             }
         } catch (IOException exception) {
             contents = cleanMessage(exception);
         }
-        new AlertDialog.Builder(this)
+        ScrollView scroll = new ScrollView(this);
+        TextView logView = new TextView(this);
+        logView.setText(contents);
+        logView.setTextSize(12);
+        logView.setTypeface(Typeface.MONOSPACE);
+        logView.setTextColor(Color.rgb(215, 215, 222));
+        logView.setTextIsSelectable(true);
+        logView.setPadding(dp(20), dp(12), dp(20), dp(12));
+        scroll.addView(logView, new ScrollView.LayoutParams(
+            ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle(localize("Setup log"))
-            .setMessage(contents)
+            .setView(scroll)
             .setPositiveButton("OK", null)
-            .show();
+            .create();
+        showDialog(dialog);
     }
 
     private void setBusy(String status, String detail, boolean progressVisible) {
@@ -1348,6 +1502,7 @@ public class LauncherActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setLocalizedText(statusText, status);
         setLocalizedText(detailText, detail);
+        progressBar.setIndeterminate(progressVisible);
         progressBar.setProgress(0);
         progressBar.setVisibility(progressVisible ? View.VISIBLE : View.GONE);
         setButtonsEnabled(false);
@@ -1358,12 +1513,20 @@ public class LauncherActivity extends Activity {
         runOnUiThread(() -> {
             busy = false;
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            progressBar.setIndeterminate(false);
             progressBar.setVisibility(View.GONE);
-            new AlertDialog.Builder(this)
+            if (!isActivityAlive()) return;
+            AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(localize("Setup needs attention"))
                 .setMessage(localize(message) + "\n\n" + localize("Your original ISO was not changed."))
-                .setPositiveButton("OK", (dialog, which) -> refreshInterface())
-                .show();
+                .setPositiveButton("OK", null)
+                .create();
+            dialog.setOnDismissListener(ignored -> {
+                if (activeDialog == dialog) activeDialog = null;
+                if (isActivityAlive()) refreshInterface();
+            });
+            activeDialog = dialog;
+            dialog.show();
         });
     }
 
@@ -1392,7 +1555,10 @@ public class LauncherActivity extends Activity {
                 uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) {
                 int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                if (index >= 0) return cursor.getString(index);
+                if (index >= 0) {
+                    String name = cursor.getString(index);
+                    if (name != null && !name.isBlank()) return name;
+                }
             }
         } catch (Exception ignored) {
         }
