@@ -7,6 +7,7 @@
 // declarations. Render thread only.
 
 #include "skate3_native_scene_state.h"
+#include "native/skate3_native_sun_guard.h"
 
 #include <unordered_set>
 
@@ -91,6 +92,13 @@ struct GuestTexture {
   uint32_t payload_size = 0;
   uint64_t payload_fp = 0;
   uint64_t recheck_frame = 0;
+  // Candidate observed by payload revalidation. In-place streaming writes
+  // are not coherent with the native renderer's sampled reads, so one
+  // changed fingerprint is not sufficient evidence that a complete new
+  // image exists. Require the same changed fingerprint on two consecutive
+  // polls before replacing a valid cached decode.
+  uint64_t pending_payload_fp = 0;
+  uint8_t pending_payload_confirmations = 0;
   // Consecutive failed decodes of this entry (payload still streaming in):
   // drives the escalating retry backoff at commit; the first failure
   // retries fast (the payload usually lands within a few frames; a fixed
@@ -997,6 +1005,7 @@ struct RendererState {
   // the foliage dapple shimmer).
   float nsm_center[3] = {};
   float nsm_sun[3] = {};
+  SunAxisCandidate nsm_sun_candidate;
   float nsm_built_radius = 0.0f;
   bool nsm_dirty = true;
   uint64_t nsm_rebuild_frame = 0;

@@ -54,6 +54,13 @@ REXCVAR_DEFINE_BOOL(skate3_intro_movie_skip_early, false, "Skate 3",
 REXCVAR_DEFINE_BOOL(skate3_intro_movie_skip, true, "Skate 3",
                     "Skip the frontend intro movie when A or Start is pressed "
                     "(the default keyboard bindings make that Space and Enter)");
+REXCVAR_DEFINE_INT32(skate3_frontend_movie_min_play_ms, 1500, "Skate 3",
+                     "A frontend movie (menus, not the boot logos) is only skipped or "
+                     "auto-completed after it has played this long; an earlier skip waits. "
+                     "Completing the new-career clip after the difficulty choice on its first "
+                     "frames left the next screen waiting forever")
+    .range(0, 10000)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(skate3_demo_path_confirm_pause, true, "Skate 3",
                     "Retry the boot macro's opening 'start' press until the frontend's "
                     "push-state stack actually shows the pause root, instead of trusting a "
@@ -576,12 +583,42 @@ bool ShouldSkipIntroMovieEarly() {
 }
 
 bool ShouldForceIntroMovieComplete() {
+  // FEMoviePlayer::Update calls this every tick while a movie plays (guest
+  // thread only); a gap between calls means a new movie started.
+  using Clock = std::chrono::steady_clock;
+  const Clock::time_point now = Clock::now();
+  static Clock::time_point s_last_poll{};
+  static Clock::time_point s_movie_start{};
+  static bool s_has_poll = false;
+  static bool s_skip_pending = false;
+  if (!s_has_poll || now - s_last_poll > std::chrono::milliseconds(250)) {
+    s_has_poll = true;
+    s_movie_start = now;
+    s_skip_pending = false;
+  }
+  s_last_poll = now;
+
+  // Completing a frontend movie on its first frames left the next screen
+  // waiting forever: the new-career clip after the difficulty choice, then FE
+  // screen 10 never advanced (#184). Frontend movies (presence context 0)
+  // complete only after skate3_frontend_movie_min_play_ms of play; an earlier
+  // skip waits. Boot logos play before the frontend context is set and stay
+  // instant.
+  const bool too_early =
+      rex::kernel::guest_presence::GameplayContextValue() == 0 &&
+      now - s_movie_start <
+          std::chrono::milliseconds(REXCVAR_GET(skate3_frontend_movie_min_play_ms));
+
   if (AutomationEnabled() && g_skip_intro_movie.load(std::memory_order_relaxed)) {
+    if (too_early) {
+      return false;
+    }
     bool expected = false;
     if (g_logged_intro_movie_skip.compare_exchange_strong(expected, true,
                                                           std::memory_order_relaxed)) {
       REXLOG_INFO("Skate 3 demo path: forcing frontend intro movie complete");
     }
+    s_skip_pending = false;
     return true;
   }
 
@@ -590,12 +627,10 @@ bool ShouldForceIntroMovieComplete() {
   // then apply one narrowly-scoped watchdog to the first continuous movie
   // session only. A natural end creates a gap between Update calls and
   // permanently disarms the watchdog, so later career movies stay intact.
-  using Clock = std::chrono::steady_clock;
   static Clock::time_point s_first_update;
   static Clock::time_point s_last_update;
   static bool s_started = false;
   static bool s_consumed = false;
-  const Clock::time_point now = Clock::now();
   if (!s_consumed && s_started && now - s_last_update > std::chrono::seconds(1)) {
     s_consumed = true;
     REXLOG_INFO("Skate 3: boot movie watchdog disarmed after a natural movie end");
@@ -607,7 +642,16 @@ bool ShouldForceIntroMovieComplete() {
   }
   s_last_update = now;
 
-  if (UserRequestedMovieSkip()) {
+  // Rising-edge press: keep polling so s_was_down tracks releases, and remember
+  // an early press until the movie may complete.
+  const bool pressed = UserRequestedMovieSkip();
+  const bool user_skip = pressed || s_skip_pending;
+  if (user_skip) {
+    if (too_early) {
+      s_skip_pending = true;
+      return false;
+    }
+    s_skip_pending = false;
     s_consumed = true;
     return true;
   }
@@ -616,6 +660,7 @@ bool ShouldForceIntroMovieComplete() {
   if (!s_consumed && watchdog_ms > 0 &&
       now - s_first_update >= std::chrono::milliseconds(watchdog_ms)) {
     s_consumed = true;
+    s_skip_pending = false;
     REXLOG_WARN(
         "Skate 3: boot movie exceeded {} ms; completing it to recover startup",
         watchdog_ms);

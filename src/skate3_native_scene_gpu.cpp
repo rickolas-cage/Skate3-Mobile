@@ -5,6 +5,7 @@
 
 #include "skate3_native_debug_dialog.h"
 #include "skate3_native_scene.h"
+#include "skate3_texture_565.h"
 #include "skate3_penguin_mod.h"
 
 #include "generated/skate3_init.h"
@@ -53,6 +54,7 @@
 #include "native/skate3_native_guest_read.h"
 #include "native/skate3_native_lw.h"
 #include "native/skate3_native_palette.h"
+#include "native/skate3_native_sheet_twins.h"
 // Offline-compiled SPIR-V for the native shaders (compiled from the HLSL
 // sources with DXC): the Vulkan RHI backend consumes these blobs; the D3D12
 // backend runtime-compiles the embedded HLSL as before.
@@ -75,6 +77,7 @@
 // Cvars defined in skate3_native_scene.cpp (and SDK cvars re-declared there).
 REXCVAR_DECLARE(bool, async_shader_compilation);
 REXCVAR_DECLARE(bool, native_render_suppress_emulated_draws);
+REXCVAR_DECLARE(int32_t, native_render_targeted_readback_min_interval_ms);
 REXCVAR_DECLARE(bool, readback_resolve_half_pixel_offset);
 REXCVAR_DECLARE(bool, skate3_native_render_scene_2d);
 REXCVAR_DECLARE(bool, skate3_native_render_scene_2d_safe_area);
@@ -1356,39 +1359,8 @@ bool DecodeMesh(nrhi::Device* device, uint8_t* base, const DrawItem& item,
       }
     }
     if (tris.size() >= 2) {
-      std::vector<char> used(tris.size(), 0);
-      size_t twins = 0;
-      for (size_t i = 0; i < tris.size(); ++i) {
-        if (used[i]) {
-          continue;
-        }
-        for (size_t j = i + 1; j < tris.size(); ++j) {
-          if (used[j]) {
-            continue;
-          }
-          const float dx = tris[i].c[0] - tris[j].c[0];
-          const float dy = tris[i].c[1] - tris[j].c[1];
-          const float dz = tris[i].c[2] - tris[j].c[2];
-          const float d2 = dx * dx + dy * dy + dz * dz;
-          // Plane separation along i's normal must be small (back-to-back
-          // sheets); in-plane offset up to the triangle scale (opposite
-          // diagonal splits put twin centroids half a quad apart).
-          const float along = std::fabs(dx * tris[i].n[0] + dy * tris[i].n[1] +
-                                        dz * tris[i].n[2]);
-          const float lat_limit = 0.5f * (tris[i].edge + tris[j].edge);
-          if (along > 0.05f || d2 - along * along > lat_limit * lat_limit) {
-            continue;
-          }
-          const float dot = tris[i].n[0] * tris[j].n[0] + tris[i].n[1] * tris[j].n[1] +
-                            tris[i].n[2] * tris[j].n[2];
-          if (dot < -0.9f) {
-            used[i] = 1;
-            used[j] = 1;
-            twins += 2;
-            break;
-          }
-        }
-      }
+      static thread_local SheetTwinScratch scratch;
+      const size_t twins = CountSheetTwins(tris, scratch);
       // Fully twinned sheets (banners ~100%), OR a meaningful twin patch
       // inside a larger single-sided mesh (harbor sailboats: the twinned
       // SAIL rides a hull/mast mesh at 4-8% twins; the coincident copies
@@ -2757,7 +2729,8 @@ bool EnsureGuestCubeTexture(const NativeGuestOutputRenderContext& context, uint8
   const xenos::TextureFormat cube_base_fmt = rex::graphics::GetBaseFormat(info.format);
   const bool rgba_chain =
       (cube_base_fmt == xenos::TextureFormat::k_DXT1 ||
-       cube_base_fmt == xenos::TextureFormat::k_8_8_8_8) &&
+       cube_base_fmt == xenos::TextureFormat::k_8_8_8_8 ||
+       cube_base_fmt == xenos::TextureFormat::k_5_6_5) &&
       width >= 8 && (width & (width - 1)) == 0 && width == height;
   uint32_t mip_levels = 1;
   if (!rgba_chain && info.memory.mip_address != 0 && (width & (width - 1)) == 0 &&
@@ -2898,6 +2871,15 @@ bool EnsureGuestCubeTexture(const NativeGuestOutputRenderContext& context, uint8
               std::memcpy(&rgba[(size_t(by * 4 + r) * width + bx * 4) * 4],
                           px[r * 4], 16);
             }
+          }
+        } else if (cube_base_fmt == xenos::TextureFormat::k_5_6_5) {
+          // Unlike BC1 endpoints, plain Xenos 565 is low-X/high-Z.
+          // Convert to RGBA with the same component ordering as 2D textures
+          // so reflections don't swap red/blue (e.g. blue water -> orange).
+          for (uint32_t x = 0; x < width; ++x) {
+            uint16_t value;
+            std::memcpy(&value, bc_row.data() + size_t(x) * 2, 2);
+            skate3::texture::Decode565(value, &rgba[(size_t(by) * width + x) * 4]);
           }
         } else {
           // k_8_8_8_8: post-endian-swap bytes are already component order
@@ -3070,6 +3052,14 @@ bool EnsureGuestCubeTexture(const NativeGuestOutputRenderContext& context, uint8
                       bytes_per_block);
         }
         SwapGuestEndian(out_row, row_bytes, info.endianness);
+        if (cube_base_fmt == xenos::TextureFormat::k_5_6_5) {
+          for (uint32_t x = 0; x < row_bytes; x += 2) {
+            uint16_t value;
+            std::memcpy(&value, out_row + x, 2);
+            value = skate3::texture::Host565(value);
+            std::memcpy(out_row + x, &value, 2);
+          }
+        }
       }
     }
   }
@@ -5835,6 +5825,51 @@ bool g_loading_native_frame = false;
 // loading screen, so yielding there would flash the stale pre-load frame.
 bool g_loading_hold = false;
 
+bool PortraitMenuActive() {
+  constexpr uint32_t kFrontEndManagerPtr = 0x830CFE14;
+  constexpr uint32_t kTeamScreen = 63;
+  constexpr uint32_t kNewTeamScreen = 67;
+  constexpr uint32_t kImportScreen = 68;
+  constexpr uint32_t kStackEntrySize = 20;
+  uint8_t* base = g_guest_base.load(std::memory_order_relaxed);
+  uint32_t mgr = 0, beg = 0, end = 0, screen = 0;
+
+  if (base == nullptr ||
+      !GuestTryLoadU32(base, kFrontEndManagerPtr, &mgr) || mgr == 0 ||
+      !GuestTryLoadU32(base, mgr + 0x210, &beg) ||
+      !GuestTryLoadU32(base, mgr + 0x214, &end) || beg >= end ||
+      end - beg > kStackEntrySize * 16 ||
+      (end - beg) % kStackEntrySize != 0 ||
+      !GuestTryLoadU32(base, end - kStackEntrySize, &screen)) {
+    return false;
+  }
+
+  return screen == kTeamScreen || screen == kNewTeamScreen ||
+         screen == kImportScreen;
+}
+
+void UpdatePortraitReadback() {
+  // Portraits CPU-encode one-shot resolves. Throttling can skip their final
+  // frame and cache a blank image until the preset is regenerated.
+  static bool s_readback_forced = false;
+  static int32_t s_readback_saved = 0;
+  const bool portrait_menu =
+      rex::kernel::guest_presence::GameplayContextValue() == 0 &&
+      PortraitMenuActive();
+
+  if (portrait_menu && !s_readback_forced) {
+    s_readback_saved = REXCVAR_GET(native_render_targeted_readback_min_interval_ms);
+    REXCVAR_SET(native_render_targeted_readback_min_interval_ms, 0);
+    s_readback_forced = true;
+    REXLOG_INFO("native-scene: portrait readback throttle disabled");
+  } else if (!portrait_menu && s_readback_forced) {
+    REXCVAR_SET(native_render_targeted_readback_min_interval_ms, s_readback_saved);
+    s_readback_forced = false;
+    REXLOG_INFO("native-scene: portrait readback throttle restored ({} ms)",
+                s_readback_saved);
+  }
+}
+
 // Menus / pause / loading yield gate (see the comment at the call site):
 // returns true when RenderScene must yield this frame to the emulated
 // output. Handles the cache clears on entry and the takeover re-arm +
@@ -6054,6 +6089,7 @@ bool YieldForMenus(const NativeGuestOutputRenderContext& context) {
       // records whose meshes survive the transition would keep casting
       // (an entire arriving area sat under the previous map's building
       // shadows). Invalidate the sun map with it.
+      g_r.nsm_sun_candidate = {};
       g_r.static_casters.clear();
       g_r.nsm_dirty = true;
       g_r.static_sun_valid = false;
@@ -7003,15 +7039,13 @@ static void RenderStaticSunMap(const NativeGuestOutputRenderContext& context,
                            sun[2] * g_r.nsm_sun[2];
     if (held_dot < 0.999995f) {
       // The captured axis disagrees with the built one: require it to
-      // persist two consecutive build frames before it can drive a
-      // rebuild; until then keep working along the held axis.
-      static float s_cand[3] = {};
-      static uint64_t s_cand_frame = 0;
-      const float cand_dot =
-          sun[0] * s_cand[0] + sun[1] * s_cand[1] + sun[2] * s_cand[2];
-      const bool confirmed = s_cand_frame + 1 == frame_number && cand_dot > 0.9999f;
-      std::memcpy(s_cand, sun, sizeof(s_cand));
-      s_cand_frame = frame_number;
+      // persist across two distinct fresh guest captures before it can drive a
+      // rebuild; until then keep working along the held axis. A stale row bank
+      // rendered twice is still only ONE capture, and pause previews must not
+      // teach the persistent world map a different light.
+      const bool confirmed = g_r.nsm_sun_candidate.Confirm(
+          sun, scene.shadow_capture_frame,
+          !g_in_menus_frame.load(std::memory_order_relaxed) && scene.shadow_age <= 1);
       if (!confirmed) {
         static std::atomic<uint32_t> s_jump_logs{0};
         const uint32_t n = s_jump_logs.fetch_add(1, std::memory_order_relaxed);
@@ -7022,6 +7056,8 @@ static void RenderStaticSunMap(const NativeGuestOutputRenderContext& context,
         }
         std::memcpy(sun, g_r.nsm_sun, sizeof(sun));
       }
+    } else {
+      g_r.nsm_sun_candidate = {};
     }
   }
   const float zl[3] = {-sun[0], -sun[1], -sun[2]};
@@ -8445,6 +8481,7 @@ void AddGuestOcclSkipped(uint32_t n) {
 namespace {
 
 bool RenderScene(const NativeGuestOutputRenderContext& context, void* /*user_data*/) {
+  UpdatePortraitReadback();
   if (!SceneEnabled() ||
       (context.backend != NativeGuestOutputBackend::kD3D12 &&
        context.backend != NativeGuestOutputBackend::kVulkan)) {
@@ -8907,10 +8944,6 @@ bool RenderScene(const NativeGuestOutputRenderContext& context, void* /*user_dat
       std::memcpy(cb + 8, sh + 16, 4 * sizeof(float));   // sh_z   = PS c4
       std::memcpy(cb + 12, sh + 4, 4 * sizeof(float));   // sh_c1  = PS c1
       std::memcpy(cb + 16, sh + 8, 4 * sizeof(float));   // sh_c2  = PS c2
-      cb[20] = sh[32];                                   // sh_color = PS c8
-      cb[21] = sh[33];
-      cb[22] = sh[34];
-      cb[23] = 0.299f * sh[32] + 0.587f * sh[33] + 0.114f * sh[34];
       cb[24] = sh[20];  // depth bias (PS c5.x)
       cb[25] = 1.0f;    // enable
       // sh_misc.zw = atlas dimensions (3*tile x tile) for the char path's
@@ -8926,6 +8959,19 @@ bool RenderScene(const NativeGuestOutputRenderContext& context, void* /*user_dat
         cb[58] = scene.char_shadow_bias[2];
         cb[59] = 1.0f;
       }
+    }
+    // Shadow color (sh_color = PS c8, the floor of every world family's
+    // min(lm^2, s + sh_color) clamp) comes from the same world bank as the
+    // light rows, so it is served whenever they are valid, not only when the
+    // dynamic atlas drew. The static sun map shades on frames with no
+    // dynamic caster too (cutscene cameras, frames whose characters the
+    // game left out of its own shadow passes); a zero floor there clamped
+    // every static-shadowed lightmapped surface to pure black.
+    if (scene.shadow_valid) {
+      cb[20] = sh[32];
+      cb[21] = sh[33];
+      cb[22] = sh[34];
+      cb[23] = 0.299f * sh[32] + 0.587f * sh[33] + 0.114f * sh[34];
     }
     // PCSS soft-shadow rows (sh_pcss / sh_pcss2, cb[136..143]). Filled
     // whenever the light rows are valid; the static sun-shadow sampler
@@ -9548,7 +9594,27 @@ bool RenderScene(const NativeGuestOutputRenderContext& context, void* /*user_dat
                  : (g_in_menus_frame.load(std::memory_order_relaxed) ? 2ull
                                                                      : 16ull));
         const uint64_t fp = SampleProbeFingerprint(base, e);
-        const bool fp_new = fp != 0 && fp != e.payload_fp;
+        const bool fp_changed = fp != 0 && fp != e.payload_fp;
+        bool fp_new = false;
+        if (fp_changed) {
+          if (e.pending_payload_fp == fp) {
+            if (e.pending_payload_confirmations < 2) {
+              ++e.pending_payload_confirmations;
+            }
+          } else {
+            e.pending_payload_fp = fp;
+            e.pending_payload_confirmations = 1;
+          }
+          fp_new = e.pending_payload_confirmations >= 2;
+          if (!fp_new) {
+            // Verify the candidate promptly. This keeps a completed stream
+            // responsive while refusing one-frame/mid-copy fingerprints.
+            e.recheck_frame = std::min(e.recheck_frame, frame_number + 2);
+          }
+        } else {
+          e.pending_payload_fp = 0;
+          e.pending_payload_confirmations = 0;
+        }
         if (trm) {
           REXLOG_INFO(
               "tex-trace: f{} obj={:08X} poll key={:016X} fp={:016X} "
@@ -9743,7 +9809,13 @@ bool RenderScene(const NativeGuestOutputRenderContext& context, void* /*user_dat
         // cached to serve: draw NOTHING for a short window instead of a
         // white flash: the emulated pop-in semantics (the game shows
         // streamed content only once its data is ready). Bounded so a
-        // permanently failing texture still falls back to visible white.
+        // permanently failing texture still falls back to visible white, and
+        // pruned if the map grows large.
+        if (g_r.tex_pending_first.size() > 2048) {
+          std::erase_if(g_r.tex_pending_first, [&](const auto& kv) {
+            return frame_number - kv.second >= 20;
+          });
+        }
         const auto [pit, fresh] =
             g_r.tex_pending_first.try_emplace(item.diffuse_tex, frame_number);
         if (frame_number - pit->second < 20) {
